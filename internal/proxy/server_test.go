@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	. "github.com/onsi/gomega"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -49,6 +50,19 @@ func Test_v2Endpoint(t *testing.T) {
 	proxy.v2Endpoint(ctx)
 	g.Expect(recorder.Result().StatusCode).To(Equal(http.StatusOK))
 	g.Expect(recorder.Body.String()).To(Equal("{}"))
+}
+
+func TestNewWithFallbackPullSecrets(t *testing.T) {
+	g := NewWithT(t)
+	secrets := []types.NamespacedName{
+		{Namespace: "ns1", Name: "secret1"},
+		{Namespace: "ns2", Name: "secret2"},
+	}
+	p := New(dummyK8sClient, ":8080", []string{}, nil, secrets)
+	g.Expect(p).NotTo(BeNil())
+	g.Expect(p.FallbackPullSecrets).To(HaveLen(2))
+	g.Expect(p.FallbackPullSecrets[0]).To(Equal(types.NamespacedName{Namespace: "ns1", Name: "secret1"}))
+	g.Expect(p.FallbackPullSecrets[1]).To(Equal(types.NamespacedName{Namespace: "ns2", Name: "secret2"}))
 }
 
 func Test_handleOriginRegistryPort(t *testing.T) {

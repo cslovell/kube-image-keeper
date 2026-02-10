@@ -33,6 +33,9 @@ import (
 
 	dockerClient "github.com/docker/docker/client"
 	"github.com/docker/go-connections/nat"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -57,6 +60,7 @@ var ctx context.Context
 var cancel context.CancelFunc
 var registryContainerId string
 var dockerClientApiVersion = os.Getenv("DOCKER_CLIENT_API_VERSION")
+var fallbackPullSecrets []types.NamespacedName
 
 func setupRegistry() {
 	client, err := dockerClient.NewClientWithOpts(dockerClient.FromEnv, dockerClient.WithVersion(dockerClientApiVersion))
@@ -156,6 +160,42 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect(k8sClient).NotTo(BeNil())
 
+	// Create namespace and secrets for fallback pull secret testing
+	fallbackNs := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-fallback-ns"},
+	}
+	Expect(k8sClient.Create(ctx, fallbackNs)).Should(Succeed())
+
+	fallbackSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-fallback-pull-secret",
+			Namespace: "test-fallback-ns",
+			Labels:    map[string]string{registry.FallbackPullSecretLabel: "true"},
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{"https://example.com":{"auth":"dGVzdDp0ZXN0"}}}`),
+		},
+	}
+	Expect(k8sClient.Create(ctx, fallbackSecret)).Should(Succeed())
+
+	unlabeledSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "unlabeled-secret",
+			Namespace: "test-fallback-ns",
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{"https://example.com":{"auth":"dGVzdDp0ZXN0"}}}`),
+		},
+	}
+	Expect(k8sClient.Create(ctx, unlabeledSecret)).Should(Succeed())
+
+	// Discover fallback pull secrets and pass to reconciler
+	fallbackPullSecrets, err = registry.DiscoverFallbackPullSecrets(k8sClient)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(fallbackPullSecrets).To(HaveLen(1))
+
 	k8sManager, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: scheme.Scheme,
 		Metrics: metricsserver.Options{
@@ -165,11 +205,12 @@ var _ = BeforeSuite(func() {
 	Expect(err).ToNot(HaveOccurred())
 
 	err = (&CachedImageReconciler{
-		Client:      k8sManager.GetClient(),
-		ApiReader:   k8sManager.GetClient(),
-		Scheme:      k8sManager.GetScheme(),
-		Recorder:    k8sManager.GetEventRecorderFor("cachedimage-controller"),
-		ExpiryDelay: 1 * time.Hour,
+		Client:              k8sManager.GetClient(),
+		ApiReader:           k8sManager.GetClient(),
+		Scheme:              k8sManager.GetScheme(),
+		Recorder:            k8sManager.GetEventRecorderFor("cachedimage-controller"),
+		ExpiryDelay:         1 * time.Hour,
+		FallbackPullSecrets: fallbackPullSecrets,
 	}).SetupWithManager(k8sManager, 3)
 	Expect(err).ToNot(HaveOccurred())
 

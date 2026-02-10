@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"testing"
 
 	ecrLogin "github.com/awslabs/amazon-ecr-credential-helper/ecr-login"
@@ -15,6 +16,8 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -75,10 +78,60 @@ var pullSecrets = map[string]corev1.Secret{
 			corev1.DockerConfigKey: []byte("{\"https://index.docker.io/v1/\":{\"username\":\"login\",\"password\":\"password\"}}"),
 		},
 	},
+	"fallback-dockerhub": {
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{FallbackPullSecretLabel: "true"},
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{"https://index.docker.io/v1/":{"auth":"bG9naW46cGFzc3dvcmQ="}}}`),
+		},
+	},
+	"fallback-local": {
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{FallbackPullSecretLabel: "true"},
+		},
+		Type: corev1.SecretTypeDockerConfigJson,
+		Data: map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{"localhost:5000":{"auth":"bG9jYWxsb2dpbjpsb2NhbHBhc3N3b3Jk"}}}`),
+		},
+	},
 }
 
 var clientError = errors.New("an error occurred")
 var _, invalidJsonError = config.LoadFromReader(bytes.NewReader([]byte("invalid")))
+
+func (m mockClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if m.produceError {
+		return clientError
+	}
+	secretList, ok := list.(*corev1.SecretList)
+	if !ok {
+		return fmt.Errorf("unexpected list type")
+	}
+
+	listOpts := &client.ListOptions{}
+	for _, opt := range opts {
+		opt.ApplyToList(listOpts)
+	}
+
+	for name, secret := range pullSecrets {
+		s := corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: m.namespace,
+				Labels:    secret.Labels,
+			},
+			Data: secret.Data,
+			Type: secret.Type,
+		}
+		if listOpts.LabelSelector != nil && !listOpts.LabelSelector.Matches(labels.Set(s.Labels)) {
+			continue
+		}
+		secretList.Items = append(secretList.Items, s)
+	}
+	return nil
+}
 
 func (m mockClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if m.produceError {
@@ -414,4 +467,46 @@ func TestGetPullSecretsByNamespacedName(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDiscoverFallbackPullSecrets(t *testing.T) {
+	t.Run("Only labeled secrets returned", func(t *testing.T) {
+		g := NewWithT(t)
+		apiReader := mockClient{namespace: "default"}
+		refs, err := DiscoverFallbackPullSecrets(apiReader)
+
+		g.Expect(err).To(Succeed())
+		g.Expect(refs).To(HaveLen(2))
+		names := map[string]bool{}
+		for _, ref := range refs {
+			g.Expect(ref.Namespace).To(Equal("default"))
+			names[ref.Name] = true
+		}
+		g.Expect(names).To(HaveKey("fallback-dockerhub"))
+		g.Expect(names).To(HaveKey("fallback-local"))
+	})
+
+	t.Run("Unlabeled secrets excluded", func(t *testing.T) {
+		g := NewWithT(t)
+		apiReader := mockClient{namespace: "default"}
+		refs, err := DiscoverFallbackPullSecrets(apiReader)
+
+		g.Expect(err).To(Succeed())
+		names := map[string]bool{}
+		for _, ref := range refs {
+			names[ref.Name] = true
+		}
+		unlabeledNames := []string{"foo", "bar", "foobar", "dockercfg", "invalidJson", "invalidConfigurationFile", "invalidSecretType", "missing_.dockerconfigjson", "missing_.dockercfg"}
+		for _, name := range unlabeledNames {
+			g.Expect(names).NotTo(HaveKey(name))
+		}
+	})
+
+	t.Run("Client error", func(t *testing.T) {
+		g := NewWithT(t)
+		apiReader := mockClient{produceError: true, namespace: "default"}
+		_, err := DiscoverFallbackPullSecrets(apiReader)
+
+		g.Expect(err).To(HaveOccurred())
+	})
 }
