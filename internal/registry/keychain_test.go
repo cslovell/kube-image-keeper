@@ -508,13 +508,14 @@ func TestGetPullSecretsByNamespacedName(t *testing.T) {
 }
 
 func TestDiscoverFallbackPullSecrets(t *testing.T) {
+	// TODO: Fix - currently returns 3 (includes Opaque) because there's no type filtering
 	t.Run("Only labeled secrets returned", func(t *testing.T) {
 		g := NewWithT(t)
 		apiReader := mockClient{namespace: "default"}
 		refs, err := DiscoverFallbackPullSecrets(apiReader)
 
 		g.Expect(err).To(Succeed())
-		g.Expect(refs).To(HaveLen(3))
+		g.Expect(refs).To(HaveLen(2))
 		names := map[string]bool{}
 		for _, ref := range refs {
 			g.Expect(ref.Namespace).To(Equal("default"))
@@ -522,7 +523,6 @@ func TestDiscoverFallbackPullSecrets(t *testing.T) {
 		}
 		g.Expect(names).To(HaveKey("fallback-dockerhub"))
 		g.Expect(names).To(HaveKey("fallback-local"))
-		g.Expect(names).To(HaveKey("fallback-opaque"))
 	})
 
 	t.Run("Unlabeled secrets excluded", func(t *testing.T) {
