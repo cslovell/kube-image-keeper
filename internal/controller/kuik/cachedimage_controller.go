@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/distribution/reference"
@@ -60,6 +61,7 @@ type CachedImageReconciler struct {
 	InsecureRegistries  []string
 	RootCAs             *x509.CertPool
 	FallbackPullSecrets []types.NamespacedName
+	fallbackMu          sync.RWMutex
 }
 
 // +kubebuilder:rbac:groups=kuik.enix.io,resources=cachedimages,verbs=get;list;watch;create;update;patch;delete
@@ -325,7 +327,10 @@ func (r *CachedImageReconciler) cacheImage(cachedImage *kuikv1alpha1.CachedImage
 		return err
 	}
 
-	fallbackSecrets, err := registry.GetPullSecretsByNamespacedName(r.ApiReader, r.FallbackPullSecrets)
+	r.fallbackMu.RLock()
+	fallbackRefs := r.FallbackPullSecrets
+	r.fallbackMu.RUnlock()
+	fallbackSecrets, err := registry.GetPullSecretsByNamespacedName(r.ApiReader, fallbackRefs)
 	if err != nil {
 		return err
 	}
@@ -375,6 +380,17 @@ func (r *CachedImageReconciler) cacheImage(cachedImage *kuikv1alpha1.CachedImage
 	}
 
 	return nil
+}
+
+func (r *CachedImageReconciler) refreshFallbackPullSecrets() {
+	refs, err := registry.DiscoverFallbackPullSecrets(r.Client)
+	if err != nil {
+		log.FromContext(context.Background()).Error(err, "failed to re-discover fallback pull secrets")
+		return
+	}
+	r.fallbackMu.Lock()
+	r.FallbackPullSecrets = refs
+	r.fallbackMu.Unlock()
 }
 
 func (r *CachedImageReconciler) patchPhase(cachedImage *kuikv1alpha1.CachedImage, phase string) error {
@@ -431,6 +447,25 @@ func (r *CachedImageReconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent
 			builder.WithPredicates(predicate.Funcs{
 				CreateFunc: func(e event.CreateEvent) bool {
 					return true
+				},
+			}),
+		).
+		Watches(
+			&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
+				r.refreshFallbackPullSecrets()
+				return nil
+			}),
+			builder.WithPredicates(predicate.Funcs{
+				CreateFunc: func(e event.CreateEvent) bool {
+					return e.Object.GetLabels()[registry.FallbackPullSecretLabel] == "true"
+				},
+				UpdateFunc: func(e event.UpdateEvent) bool {
+					return e.ObjectOld.GetLabels()[registry.FallbackPullSecretLabel] == "true" ||
+						e.ObjectNew.GetLabels()[registry.FallbackPullSecretLabel] == "true"
+				},
+				DeleteFunc: func(e event.DeleteEvent) bool {
+					return e.Object.GetLabels()[registry.FallbackPullSecretLabel] == "true"
 				},
 			}),
 		).

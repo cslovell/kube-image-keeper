@@ -61,6 +61,7 @@ var cancel context.CancelFunc
 var registryContainerId string
 var dockerClientApiVersion = os.Getenv("DOCKER_CLIENT_API_VERSION")
 var fallbackPullSecrets []types.NamespacedName
+var reconciler *CachedImageReconciler
 
 func setupRegistry() {
 	client, err := dockerClient.NewClientWithOpts(dockerClient.FromEnv, dockerClient.WithVersion(dockerClientApiVersion))
@@ -204,14 +205,15 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).ToNot(HaveOccurred())
 
-	err = (&CachedImageReconciler{
+	reconciler = &CachedImageReconciler{
 		Client:              k8sManager.GetClient(),
 		ApiReader:           k8sManager.GetClient(),
 		Scheme:              k8sManager.GetScheme(),
 		Recorder:            k8sManager.GetEventRecorderFor("cachedimage-controller"),
 		ExpiryDelay:         1 * time.Hour,
 		FallbackPullSecrets: fallbackPullSecrets,
-	}).SetupWithManager(k8sManager, 3)
+	}
+	err = reconciler.SetupWithManager(k8sManager, 3)
 	Expect(err).ToNot(HaveOccurred())
 
 	go func() {

@@ -104,6 +104,9 @@ func DiscoverFallbackPullSecrets(reader client.Reader) ([]types.NamespacedName, 
 	}
 	var refs []types.NamespacedName
 	for _, secret := range secretList.Items {
+		if secret.Type != corev1.SecretTypeDockerConfigJson && secret.Type != corev1.SecretTypeDockercfg {
+			continue
+		}
 		refs = append(refs, types.NamespacedName{
 			Namespace: secret.Namespace,
 			Name:      secret.Name,
