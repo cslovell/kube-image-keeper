@@ -354,7 +354,7 @@ func (r *CachedImageReconciler) cacheImage(cachedImage *kuikv1alpha1.CachedImage
 		return statusErr
 	}
 
-	if cachedImage.Status.UpToDate {
+	if cachedImage.Status.UpToDate && cachedImage.Status.IsCached {
 		return nil
 	}
 

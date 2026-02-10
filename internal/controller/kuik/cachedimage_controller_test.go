@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kuikv1alpha1 "github.com/enix/kube-image-keeper/api/kuik/v1alpha1"
 	"github.com/enix/kube-image-keeper/internal/registry"
@@ -187,6 +188,76 @@ var _ = Describe("Fallback Pull Secret Integration", func() {
 			for _, ref := range refs {
 				Expect(ref.Name).NotTo(Equal("opaque-labeled-secret"))
 			}
+		})
+	})
+
+	// BUG: cacheImage() short-circuits when UpToDate is true (digest == upstreamDigest),
+	// even if the image is not actually present in the local registry. This can happen
+	// when the local registry loses data (e.g., S3 eviction) but the CachedImage status
+	// still has the old digest. The reconciler thinks "nothing to do" and never re-pulls.
+	// Fix: check IsCached alongside UpToDate before skipping the pull.
+	Context("Re-cache when image is missing from local registry but UpToDate", func() {
+		const timeout = time.Second * 30
+		const interval = time.Second * 1
+
+		It("Should re-cache image even when digest matches upstream if not in local registry", func() {
+			sanitizedName := "docker.io-library-alpine-3.18"
+			ci := &kuikv1alpha1.CachedImage{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: sanitizedName,
+				},
+				Spec: kuikv1alpha1.CachedImageSpec{
+					SourceImage: "alpine:3.18",
+					Retain:      true,
+				},
+			}
+			Expect(k8sClient.Create(context.Background(), ci)).Should(Succeed())
+
+			// Wait for initial caching to complete
+			Eventually(func() bool {
+				var fetched kuikv1alpha1.CachedImage
+				if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: sanitizedName}, &fetched); err != nil {
+					return false
+				}
+				return fetched.Status.IsCached && fetched.Status.Phase == "Ready"
+			}, timeout, interval).Should(BeTrue())
+
+			// Simulate registry data loss: delete the image from the local registry
+			// AND clear IsCached (mimics S3 eviction)
+			var fetched kuikv1alpha1.CachedImage
+			Expect(k8sClient.Get(context.Background(), types.NamespacedName{Name: sanitizedName}, &fetched)).Should(Succeed())
+			savedDigest := fetched.Status.Digest
+
+			// Delete the image from the local Docker registry to simulate data loss
+			err := registry.DeleteImage("alpine:3.18")
+			Expect(err).NotTo(HaveOccurred())
+
+			patch := []byte(`{"status":{"isCached":false}}`)
+			Expect(k8sClient.Status().Patch(context.Background(), &fetched,
+				client.RawPatch(types.MergePatchType, patch))).Should(Succeed())
+
+			// Verify the simulated state: not cached but digest still matches upstream
+			Expect(k8sClient.Get(context.Background(), types.NamespacedName{Name: sanitizedName}, &fetched)).Should(Succeed())
+			Expect(fetched.Status.IsCached).To(BeFalse())
+			Expect(fetched.Status.Digest).To(Equal(savedDigest))
+			Expect(fetched.Status.UpToDate).To(BeTrue())
+
+			// Trigger reconciliation via forceUpdate annotation
+			fetched.Annotations = map[string]string{
+				"cachedimage.kuik.enix.io/forceUpdate": "true",
+			}
+			Expect(k8sClient.Update(context.Background(), &fetched)).Should(Succeed())
+
+			// BUG: The reconciler sees UpToDate=true and returns early in cacheImage()
+			// without checking IsCached. The image is never re-pulled.
+			// This assertion WILL FAIL until the bug is fixed.
+			Eventually(func() bool {
+				var ci kuikv1alpha1.CachedImage
+				if err := k8sClient.Get(context.Background(), types.NamespacedName{Name: sanitizedName}, &ci); err != nil {
+					return false
+				}
+				return ci.Status.IsCached
+			}, timeout, interval).Should(BeTrue(), "Image should be re-cached when missing from local registry, even if UpToDate")
 		})
 	})
 
