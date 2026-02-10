@@ -12,11 +12,6 @@ insecureRegistries: []
 rootCertificateAuthorities: {}
   # secretName: some-secret
   # keys: []
-# -- Fallback pull secrets for authenticating with upstream registries when pods lack imagePullSecrets.
-# Each entry references a Kubernetes Secret (type kubernetes.io/dockerconfigjson) by namespace and name.
-fallbackPullSecrets: []
-  # - namespace: default
-  #   name: dockerhub-pull-secret
 
 controllers:
   # Maximum number of CachedImages that can be handled and reconciled at the same time (put or remove from cache)

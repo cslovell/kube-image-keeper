@@ -11,7 +11,6 @@ import (
 	"github.com/enix/kube-image-keeper/internal/proxy"
 	"github.com/enix/kube-image-keeper/internal/registry"
 	"github.com/enix/kube-image-keeper/internal/scheme"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/flowcontrol"
@@ -21,14 +20,13 @@ import (
 )
 
 var (
-	kubeconfig          string
-	proxyAddr           string
-	metricsAddr         string
-	rateLimitQPS        int
-	rateLimitBurst      int
-	insecureRegistries  internal.ArrayFlags
-	rootCAPaths         internal.ArrayFlags
-	fallbackPullSecrets internal.NamespacedNameArrayFlags
+	kubeconfig         string
+	proxyAddr          string
+	metricsAddr        string
+	rateLimitQPS       int
+	rateLimitBurst     int
+	insecureRegistries internal.ArrayFlags
+	rootCAPaths        internal.ArrayFlags
 )
 
 func initFlags() {
@@ -43,7 +41,6 @@ func initFlags() {
 	flag.IntVar(&rateLimitBurst, "kube-api-rate-limit-burst", 0, "Kubernetes API request burst")
 	flag.Var(&insecureRegistries, "insecure-registries", "Insecure registries to allow to cache and proxify images from (this flag can be used multiple times).")
 	flag.Var(&rootCAPaths, "root-certificate-authorities", "Root certificate authorities to trust.")
-	flag.Var(&fallbackPullSecrets, "fallback-pull-secret", "Fallback pull secret in namespace/name format, used when pods don't have imagePullSecrets (this flag can be used multiple times).")
 
 	flag.Parse()
 }
@@ -96,5 +93,13 @@ func main() {
 		panic(fmt.Errorf("could not load root certificate authorities: %s", err))
 	}
 
-	<-proxy.New(k8sClient, metricsAddr, []string(insecureRegistries), rootCAs, []types.NamespacedName(fallbackPullSecrets)).Run(proxyAddr)
+	fallbackPullSecrets, err := registry.DiscoverFallbackPullSecrets(k8sClient)
+	if err != nil {
+		panic(fmt.Errorf("could not discover fallback pull secrets: %s", err))
+	}
+	if len(fallbackPullSecrets) > 0 {
+		klog.Infof("discovered %d fallback pull secret(s): %v", len(fallbackPullSecrets), fallbackPullSecrets)
+	}
+
+	<-proxy.New(k8sClient, metricsAddr, []string(insecureRegistries), rootCAs, fallbackPullSecrets).Run(proxyAddr)
 }

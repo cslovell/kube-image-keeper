@@ -5,8 +5,6 @@ import (
 	"os"
 	"regexp"
 	"strings"
-
-	"k8s.io/apimachinery/pkg/types"
 )
 
 type ArrayFlags []string
@@ -37,24 +35,5 @@ func (re *RegexpArrayFlags) Set(value string) error {
 		os.Exit(1)
 	}
 	*re = append(*re, r)
-	return nil
-}
-
-type NamespacedNameArrayFlags []types.NamespacedName
-
-func (n *NamespacedNameArrayFlags) String() string {
-	s := []string{}
-	for _, nn := range *n {
-		s = append(s, nn.Namespace+"/"+nn.Name)
-	}
-	return strings.Join(s, ",")
-}
-
-func (n *NamespacedNameArrayFlags) Set(value string) error {
-	parts := strings.SplitN(value, "/", 2)
-	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-		return fmt.Errorf("invalid format %q, expected namespace/name", value)
-	}
-	*n = append(*n, types.NamespacedName{Namespace: parts[0], Name: parts[1]})
 	return nil
 }

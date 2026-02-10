@@ -71,9 +71,6 @@ spec:
             - -root-certificate-authorities=/etc/ssl/certs/registry-certificate-authorities/{{- . }}
             {{- end }}
             {{- end }}
-            {{- range .Values.fallbackPullSecrets }}
-            - -fallback-pull-secret={{ .namespace }}/{{ .name }}
-            {{- end }}
             {{- if .Values.proxy.hostNetwork }}
             - -bind-address={{ .Values.proxy.hostIp }}:{{ .Values.proxy.hostPort }}
             - -metrics-bind-address={{ .Values.proxy.hostIp }}:{{ .Values.proxy.metricsPort }}

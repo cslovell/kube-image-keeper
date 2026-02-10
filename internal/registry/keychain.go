@@ -92,6 +92,26 @@ func GetPullSecrets(apiReader client.Reader, namespace string, pullSecretNames [
 	return pullSecrets, nil
 }
 
+const FallbackPullSecretLabel = "kuik.enix.io/pull-secret"
+
+func DiscoverFallbackPullSecrets(reader client.Reader) ([]types.NamespacedName, error) {
+	var secretList corev1.SecretList
+	err := reader.List(context.Background(), &secretList, client.MatchingLabels{
+		FallbackPullSecretLabel: "true",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list fallback pull secrets: %w", err)
+	}
+	var refs []types.NamespacedName
+	for _, secret := range secretList.Items {
+		refs = append(refs, types.NamespacedName{
+			Namespace: secret.Namespace,
+			Name:      secret.Name,
+		})
+	}
+	return refs, nil
+}
+
 func GetPullSecretsByNamespacedName(apiReader client.Reader, refs []types.NamespacedName) ([]corev1.Secret, error) {
 	pullSecrets := []corev1.Secret{}
 	for _, ref := range refs {
