@@ -382,10 +382,16 @@ func (r *CachedImageReconciler) cacheImage(cachedImage *kuikv1alpha1.CachedImage
 	return nil
 }
 
-func (r *CachedImageReconciler) refreshFallbackPullSecrets() {
+func (r *CachedImageReconciler) GetFallbackPullSecrets() []types.NamespacedName {
+	r.fallbackMu.RLock()
+	defer r.fallbackMu.RUnlock()
+	return r.FallbackPullSecrets
+}
+
+func (r *CachedImageReconciler) refreshFallbackPullSecrets(ctx context.Context) {
 	refs, err := registry.DiscoverFallbackPullSecrets(r.Client)
 	if err != nil {
-		log.FromContext(context.Background()).Error(err, "failed to re-discover fallback pull secrets")
+		log.FromContext(ctx).Error(err, "failed to re-discover fallback pull secrets")
 		return
 	}
 	r.fallbackMu.Lock()
@@ -453,7 +459,7 @@ func (r *CachedImageReconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []ctrl.Request {
-				r.refreshFallbackPullSecrets()
+				r.refreshFallbackPullSecrets(ctx)
 				return nil
 			}),
 			builder.WithPredicates(predicate.Funcs{
@@ -465,6 +471,9 @@ func (r *CachedImageReconciler) SetupWithManager(mgr ctrl.Manager, maxConcurrent
 						e.ObjectNew.GetLabels()[registry.FallbackPullSecretLabel] == "true"
 				},
 				DeleteFunc: func(e event.DeleteEvent) bool {
+					return e.Object.GetLabels()[registry.FallbackPullSecretLabel] == "true"
+				},
+				GenericFunc: func(e event.GenericEvent) bool {
 					return e.Object.GetLabels()[registry.FallbackPullSecretLabel] == "true"
 				},
 			}),

@@ -123,7 +123,6 @@ var _ = Describe("Fallback Pull Secret Integration", func() {
 		})
 	})
 
-	// TODO: Fix - discovery should be dynamic or watch-based
 	Context("Late-labeled secret discovery", func() {
 		const discoveryTimeout = time.Second * 5
 		const discoveryInterval = time.Second * 1
@@ -148,12 +147,9 @@ var _ = Describe("Fallback Pull Secret Integration", func() {
 			}
 			Expect(k8sClient.Create(context.Background(), lateSecret)).Should(Succeed())
 
-			// The reconciler's FallbackPullSecrets is set once at startup and never refreshed.
-			// This will FAIL: the reconciler's live field doesn't contain the late secret.
-			// When fixed with dynamic/watch-based discovery, the reconciler would
-			// eventually update its FallbackPullSecrets and this test would pass.
+			// The watch-based refresh should pick up the new labeled secret
 			Eventually(func() []types.NamespacedName {
-				return reconciler.FallbackPullSecrets
+				return reconciler.GetFallbackPullSecrets()
 			}, discoveryTimeout, discoveryInterval).Should(ContainElement(types.NamespacedName{
 				Namespace: "test-late-ns",
 				Name:      "late-fallback-secret",
