@@ -96,6 +96,15 @@ var pullSecrets = map[string]corev1.Secret{
 			corev1.DockerConfigJsonKey: []byte(`{"auths":{"localhost:5000":{"auth":"bG9jYWxsb2dpbjpsb2NhbHBhc3N3b3Jk"}}}`),
 		},
 	},
+	"fallback-opaque": {
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{FallbackPullSecretLabel: "true"},
+		},
+		Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{
+			"some-key": []byte("not-docker-config"),
+		},
+	},
 }
 
 var clientError = errors.New("an error occurred")
@@ -467,6 +476,35 @@ func TestGetPullSecretsByNamespacedName(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("Content rotation is picked up on re-fetch", func(t *testing.T) {
+		g := NewWithT(t)
+		ns := "rotation-test-ns"
+		refs := []types.NamespacedName{{Namespace: ns, Name: "foo"}}
+		apiReader := mockClient{namespace: ns}
+
+		// First fetch - original content
+		secrets, err := GetPullSecretsByNamespacedName(apiReader, refs)
+		g.Expect(err).To(Succeed())
+		g.Expect(secrets).To(HaveLen(1))
+		originalData := secrets[0].Data[corev1.DockerConfigJsonKey]
+
+		// Simulate credential rotation by updating the secret data
+		original := pullSecrets["foo"]
+		rotated := original.DeepCopy()
+		rotated.Data = map[string][]byte{
+			corev1.DockerConfigJsonKey: []byte(`{"auths":{"https://index.docker.io/v1/":{"auth":"cm90YXRlZDpjcmVkcw=="}}}`),
+		}
+		pullSecrets["foo"] = *rotated
+		defer func() { pullSecrets["foo"] = original }()
+
+		// Second fetch - should see rotated content
+		secrets, err = GetPullSecretsByNamespacedName(apiReader, refs)
+		g.Expect(err).To(Succeed())
+		g.Expect(secrets).To(HaveLen(1))
+		g.Expect(secrets[0].Data[corev1.DockerConfigJsonKey]).NotTo(Equal(originalData))
+		g.Expect(secrets[0].Data[corev1.DockerConfigJsonKey]).To(Equal(rotated.Data[corev1.DockerConfigJsonKey]))
+	})
 }
 
 func TestDiscoverFallbackPullSecrets(t *testing.T) {
@@ -476,7 +514,7 @@ func TestDiscoverFallbackPullSecrets(t *testing.T) {
 		refs, err := DiscoverFallbackPullSecrets(apiReader)
 
 		g.Expect(err).To(Succeed())
-		g.Expect(refs).To(HaveLen(2))
+		g.Expect(refs).To(HaveLen(3))
 		names := map[string]bool{}
 		for _, ref := range refs {
 			g.Expect(ref.Namespace).To(Equal("default"))
@@ -484,6 +522,7 @@ func TestDiscoverFallbackPullSecrets(t *testing.T) {
 		}
 		g.Expect(names).To(HaveKey("fallback-dockerhub"))
 		g.Expect(names).To(HaveKey("fallback-local"))
+		g.Expect(names).To(HaveKey("fallback-opaque"))
 	})
 
 	t.Run("Unlabeled secrets excluded", func(t *testing.T) {
@@ -508,5 +547,21 @@ func TestDiscoverFallbackPullSecrets(t *testing.T) {
 		_, err := DiscoverFallbackPullSecrets(apiReader)
 
 		g.Expect(err).To(HaveOccurred())
+	})
+
+	// TODO: Fix - DiscoverFallbackPullSecrets should filter by secret type
+	t.Run("Opaque labeled secret should be excluded", func(t *testing.T) {
+		g := NewWithT(t)
+		apiReader := mockClient{namespace: "default"}
+		refs, err := DiscoverFallbackPullSecrets(apiReader)
+
+		g.Expect(err).To(Succeed())
+		names := map[string]bool{}
+		for _, ref := range refs {
+			names[ref.Name] = true
+		}
+		// This will FAIL: DiscoverFallbackPullSecrets returns any labeled secret
+		// regardless of type, but should only return kubernetes.io/dockerconfigjson secrets
+		g.Expect(names).NotTo(HaveKey("fallback-opaque"))
 	})
 }

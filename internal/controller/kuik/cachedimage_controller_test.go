@@ -7,6 +7,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -119,6 +120,132 @@ var _ = Describe("Fallback Pull Secret Integration", func() {
 				}
 				return ci.Status.IsCached && ci.Status.Phase == "Ready"
 			}, timeout, interval).Should(BeTrue())
+		})
+	})
+
+	// TODO: Fix - discovery should be dynamic or watch-based
+	Context("Late-labeled secret discovery", func() {
+		It("Should discover secrets labeled after controller startup", func() {
+			// Create a new namespace and labeled secret AFTER the controller has started
+			lateNs := &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-late-ns"},
+			}
+			Expect(k8sClient.Create(context.Background(), lateNs)).Should(Succeed())
+
+			lateSecret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "late-fallback-secret",
+					Namespace: "test-late-ns",
+					Labels:    map[string]string{registry.FallbackPullSecretLabel: "true"},
+				},
+				Type: corev1.SecretTypeDockerConfigJson,
+				Data: map[string][]byte{
+					corev1.DockerConfigJsonKey: []byte(`{"auths":{"https://late.example.com":{"auth":"dGVzdDp0ZXN0"}}}`),
+				},
+			}
+			Expect(k8sClient.Create(context.Background(), lateSecret)).Should(Succeed())
+
+			// The reconciler's FallbackPullSecrets was set once at startup and never refreshed.
+			// This assertion will FAIL because the late-added secret is not in the static list.
+			Expect(fallbackPullSecrets).To(ContainElement(types.NamespacedName{
+				Namespace: "test-late-ns",
+				Name:      "late-fallback-secret",
+			}))
+		})
+	})
+
+	// TODO: Fix - DiscoverFallbackPullSecrets should filter by secret type
+	Context("Invalid secret type discovery", func() {
+		It("Should not discover Opaque secrets even if labeled", func() {
+			opaqueNs := &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-opaque-ns"},
+			}
+			Expect(k8sClient.Create(context.Background(), opaqueNs)).Should(Succeed())
+
+			opaqueSecret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "opaque-labeled-secret",
+					Namespace: "test-opaque-ns",
+					Labels:    map[string]string{registry.FallbackPullSecretLabel: "true"},
+				},
+				Type: corev1.SecretTypeOpaque,
+				Data: map[string][]byte{
+					"some-key": []byte("not-docker-config"),
+				},
+			}
+			Expect(k8sClient.Create(context.Background(), opaqueSecret)).Should(Succeed())
+
+			// Re-discover all fallback secrets from the real API server
+			refs, err := registry.DiscoverFallbackPullSecrets(k8sClient)
+			Expect(err).NotTo(HaveOccurred())
+
+			// This assertion will FAIL: DiscoverFallbackPullSecrets returns any labeled
+			// secret regardless of type, but should only return dockerconfigjson secrets
+			for _, ref := range refs {
+				Expect(ref.Name).NotTo(Equal("opaque-labeled-secret"))
+			}
+		})
+	})
+
+	Context("Secret content rotation", func() {
+		It("Should pick up rotated secret credentials on next fetch", func() {
+			// Fetch the current fallback secret content
+			secrets, err := registry.GetPullSecretsByNamespacedName(k8sClient, fallbackPullSecrets)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(secrets).To(HaveLen(1))
+			originalAuth := secrets[0].Data[corev1.DockerConfigJsonKey]
+
+			// Rotate the secret content in the API server
+			rotatedData := []byte(`{"auths":{"https://example.com":{"auth":"cm90YXRlZDpjcmVkcw=="}}}`)
+			secret := &corev1.Secret{}
+			Expect(k8sClient.Get(context.Background(), fallbackPullSecrets[0], secret)).Should(Succeed())
+			secret.Data[corev1.DockerConfigJsonKey] = rotatedData
+			Expect(k8sClient.Update(context.Background(), secret)).Should(Succeed())
+
+			// Re-fetch - should see the rotated content because GetPullSecretsByNamespacedName
+			// calls apiReader.Get() fresh on every invocation
+			secrets, err = registry.GetPullSecretsByNamespacedName(k8sClient, fallbackPullSecrets)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(secrets).To(HaveLen(1))
+			Expect(secrets[0].Data[corev1.DockerConfigJsonKey]).NotTo(Equal(originalAuth))
+			Expect(secrets[0].Data[corev1.DockerConfigJsonKey]).To(Equal(rotatedData))
+
+			// Restore original content for subsequent tests
+			secret.Data[corev1.DockerConfigJsonKey] = originalAuth
+			Expect(k8sClient.Update(context.Background(), secret)).Should(Succeed())
+		})
+	})
+
+	Context("Deleted fallback secret handling", func() {
+		It("Should handle deleted fallback secret gracefully without crashing", func() {
+			// Delete the test fallback secret that was created in BeforeSuite
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-fallback-pull-secret",
+					Namespace: "test-fallback-ns",
+				},
+			}
+			Expect(k8sClient.Delete(context.Background(), secret)).Should(Succeed())
+
+			// GetPullSecretsByNamespacedName should handle the NotFound gracefully:
+			// it skips missing secrets instead of erroring
+			secrets, err := registry.GetPullSecretsByNamespacedName(k8sClient, fallbackPullSecrets)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(secrets).To(BeEmpty())
+
+			// Recreate the secret for subsequent tests
+			recreatedSecret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "test-fallback-pull-secret",
+					Namespace: "test-fallback-ns",
+					Labels:    map[string]string{registry.FallbackPullSecretLabel: "true"},
+				},
+				Type: corev1.SecretTypeDockerConfigJson,
+				Data: map[string][]byte{
+					corev1.DockerConfigJsonKey: []byte(`{"auths":{"https://example.com":{"auth":"dGVzdDp0ZXN0"}}}`),
+				},
+			}
+			Expect(k8sClient.Create(context.Background(), recreatedSecret)).Should(Succeed())
 		})
 	})
 })
