@@ -16,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -323,6 +324,83 @@ func TestGetPullSecrets(t *testing.T) {
 			expectedSecrets := []corev1.Secret{}
 			for _, pullSecretName := range tt.pullSecrets {
 				if secret, ok := pullSecrets[pullSecretName]; ok {
+					expectedSecrets = append(expectedSecrets, secret)
+				}
+			}
+
+			if tt.wantErr == nil {
+				g.Expect(err).To(Succeed())
+				g.Expect(secrets).To(ConsistOf(expectedSecrets))
+			} else {
+				g.Expect(err).To(MatchError(tt.wantErr))
+				g.Expect(secrets).To(BeNil())
+			}
+		})
+	}
+}
+
+func TestGetPullSecretsByNamespacedName(t *testing.T) {
+	tests := []struct {
+		name               string
+		refs               []types.NamespacedName
+		clientProduceError bool
+		wantErr            error
+	}{
+		{
+			name: "Empty refs",
+			refs: []types.NamespacedName{},
+		},
+		{
+			name: "Existing secrets",
+			refs: []types.NamespacedName{
+				{Name: "foo"},
+				{Name: "bar"},
+			},
+		},
+		{
+			name: "Missing secret (NotFound)",
+			refs: []types.NamespacedName{
+				{Name: "missing"},
+			},
+		},
+		{
+			name: "Some missing, some existing",
+			refs: []types.NamespacedName{
+				{Name: "foo"},
+				{Name: "missing"},
+				{Name: "bar"},
+			},
+		},
+		{
+			name: "Client error",
+			refs: []types.NamespacedName{
+				{Name: "foo"},
+			},
+			clientProduceError: true,
+			wantErr:            clientError,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			namespace := make([]byte, 10)
+			_, err := rand.Read(namespace)
+			g.Expect(err).To(BeNil())
+
+			// Set the namespace on each ref to match the mock client's expected namespace
+			ns := string(namespace)
+			refs := make([]types.NamespacedName, len(tt.refs))
+			for i, ref := range tt.refs {
+				refs[i] = types.NamespacedName{Namespace: ns, Name: ref.Name}
+			}
+
+			apiReader := mockClient{produceError: tt.clientProduceError, namespace: ns}
+			secrets, err := GetPullSecretsByNamespacedName(apiReader, refs)
+
+			expectedSecrets := []corev1.Secret{}
+			for _, ref := range tt.refs {
+				if secret, ok := pullSecrets[ref.Name]; ok {
 					expectedSecrets = append(expectedSecrets, secret)
 				}
 			}

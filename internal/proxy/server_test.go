@@ -26,9 +26,10 @@ func init() {
 
 func TestNew(t *testing.T) {
 	g := NewWithT(t)
-	proxy := New(dummyK8sClient, ":8080", []string{}, nil)
+	proxy := New(dummyK8sClient, ":8080", []string{}, nil, nil)
 	g.Expect(proxy).To(Not(BeNil()))
 	g.Expect(proxy.engine).To(Not(BeNil()))
+	g.Expect(proxy.FallbackPullSecrets).To(BeNil())
 }
 
 func Test_v2Endpoint(t *testing.T) {

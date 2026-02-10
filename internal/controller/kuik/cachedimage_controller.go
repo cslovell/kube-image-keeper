@@ -52,13 +52,14 @@ const (
 // CachedImageReconciler reconciles a CachedImage object
 type CachedImageReconciler struct {
 	client.Client
-	Scheme             *runtime.Scheme
-	Recorder           record.EventRecorder
-	ApiReader          client.Reader
-	ExpiryDelay        time.Duration
-	Architectures      []string
-	InsecureRegistries []string
-	RootCAs            *x509.CertPool
+	Scheme              *runtime.Scheme
+	Recorder            record.EventRecorder
+	ApiReader           client.Reader
+	ExpiryDelay         time.Duration
+	Architectures       []string
+	InsecureRegistries  []string
+	RootCAs             *x509.CertPool
+	FallbackPullSecrets []types.NamespacedName
 }
 
 // +kubebuilder:rbac:groups=kuik.enix.io,resources=cachedimages,verbs=get;list;watch;create;update;patch;delete
@@ -323,6 +324,12 @@ func (r *CachedImageReconciler) cacheImage(cachedImage *kuikv1alpha1.CachedImage
 	if err != nil {
 		return err
 	}
+
+	fallbackSecrets, err := registry.GetPullSecretsByNamespacedName(r.ApiReader, r.FallbackPullSecrets)
+	if err != nil {
+		return err
+	}
+	pullSecrets = append(pullSecrets, fallbackSecrets...)
 
 	desc, err := registry.GetDescriptor(cachedImage.Spec.SourceImage, pullSecrets, r.InsecureRegistries, r.RootCAs)
 

@@ -29,23 +29,25 @@ import (
 )
 
 type Proxy struct {
-	engine             *gin.Engine
-	k8sClient          client.Client
-	collector          *Collector
-	exporter           *metrics.Exporter
-	insecureRegistries []string
-	rootCAs            *x509.CertPool
+	engine              *gin.Engine
+	k8sClient           client.Client
+	collector           *Collector
+	exporter            *metrics.Exporter
+	insecureRegistries  []string
+	rootCAs             *x509.CertPool
+	FallbackPullSecrets []types.NamespacedName
 }
 
-func New(k8sClient client.Client, metricsAddr string, insecureRegistries []string, rootCAs *x509.CertPool) *Proxy {
+func New(k8sClient client.Client, metricsAddr string, insecureRegistries []string, rootCAs *x509.CertPool, fallbackPullSecrets []types.NamespacedName) *Proxy {
 	collector := NewCollector()
 	return &Proxy{
-		k8sClient:          k8sClient,
-		engine:             gin.New(),
-		collector:          collector,
-		exporter:           metrics.New(collector, metricsAddr),
-		insecureRegistries: insecureRegistries,
-		rootCAs:            rootCAs,
+		k8sClient:           k8sClient,
+		engine:              gin.New(),
+		collector:           collector,
+		exporter:            metrics.New(collector, metricsAddr),
+		insecureRegistries:  insecureRegistries,
+		rootCAs:             rootCAs,
+		FallbackPullSecrets: fallbackPullSecrets,
 	}
 }
 
@@ -269,6 +271,12 @@ func (p *Proxy) getKeychains(repository *kuikv1alpha1.Repository) ([]authn.Keych
 	if err != nil {
 		return nil, err
 	}
+
+	fallbackSecrets, err := registry.GetPullSecretsByNamespacedName(p.k8sClient, p.FallbackPullSecrets)
+	if err != nil {
+		return nil, err
+	}
+	pullSecrets = append(pullSecrets, fallbackSecrets...)
 
 	return registry.GetKeychains(repository.Spec.Name, pullSecrets)
 }

@@ -91,3 +91,20 @@ func GetPullSecrets(apiReader client.Reader, namespace string, pullSecretNames [
 
 	return pullSecrets, nil
 }
+
+func GetPullSecretsByNamespacedName(apiReader client.Reader, refs []types.NamespacedName) ([]corev1.Secret, error) {
+	pullSecrets := []corev1.Secret{}
+	for _, ref := range refs {
+		var pullSecret corev1.Secret
+		err := apiReader.Get(context.Background(), ref, &pullSecret)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			} else {
+				return nil, err
+			}
+		}
+		pullSecrets = append(pullSecrets, pullSecret)
+	}
+	return pullSecrets, nil
+}

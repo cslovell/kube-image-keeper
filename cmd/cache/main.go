@@ -29,6 +29,7 @@ import (
 	"github.com/enix/kube-image-keeper/internal/scheme"
 	webhookcorev1 "github.com/enix/kube-image-keeper/internal/webhook/core/v1"
 	webhookkuikv1 "github.com/enix/kube-image-keeper/internal/webhook/kuik/v1alpha1"
+	"k8s.io/apimachinery/pkg/types"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -52,6 +53,7 @@ func main() {
 	var maxConcurrentCachedImageReconciles int
 	var insecureRegistries internal.ArrayFlags
 	var rootCAPaths internal.ArrayFlags
+	var fallbackPullSecrets internal.NamespacedNameArrayFlags
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
@@ -68,6 +70,7 @@ func main() {
 	flag.IntVar(&maxConcurrentCachedImageReconciles, "max-concurrent-cached-image-reconciles", 3, "Maximum number of CachedImages that can be handled and reconciled at the same time (put or removed from cache).")
 	flag.Var(&insecureRegistries, "insecure-registries", "Insecure registries to allow to cache and proxify images from (this flag can be used multiple times).")
 	flag.Var(&rootCAPaths, "root-certificate-authorities", "Root certificate authorities to trust.")
+	flag.Var(&fallbackPullSecrets, "fallback-pull-secret", "Fallback pull secret in namespace/name format, used when pods don't have imagePullSecrets (this flag can be used multiple times).")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
 		"If set, the metrics endpoint is served securely via HTTPS. Use --metrics-secure=false to use HTTP instead.")
 	flag.BoolVar(&enableHTTP2, "enable-http2", false,
@@ -155,14 +158,15 @@ func main() {
 	}
 
 	if err = (&kuikcontroller.CachedImageReconciler{
-		Client:             mgr.GetClient(),
-		Scheme:             mgr.GetScheme(),
-		Recorder:           mgr.GetEventRecorderFor("cachedimage-controller"),
-		ApiReader:          mgr.GetAPIReader(),
-		ExpiryDelay:        time.Duration(expiryDelay*24) * time.Hour,
-		Architectures:      []string(architectures),
-		InsecureRegistries: []string(insecureRegistries),
-		RootCAs:            rootCAs,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		Recorder:            mgr.GetEventRecorderFor("cachedimage-controller"),
+		ApiReader:           mgr.GetAPIReader(),
+		ExpiryDelay:         time.Duration(expiryDelay*24) * time.Hour,
+		Architectures:       []string(architectures),
+		InsecureRegistries:  []string(insecureRegistries),
+		RootCAs:             rootCAs,
+		FallbackPullSecrets: []types.NamespacedName(fallbackPullSecrets),
 	}).SetupWithManager(mgr, maxConcurrentCachedImageReconciles); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "CachedImage")
 		os.Exit(1)
