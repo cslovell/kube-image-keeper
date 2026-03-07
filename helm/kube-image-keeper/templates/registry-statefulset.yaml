@@ -55,7 +55,7 @@ spec:
           command:
             - bin/registry
             - garbage-collect
-            - /etc/docker/registry/config.yml
+            - /etc/distribution/config.yml
             - --delete-untagged={{ .Values.registry.garbageCollection.deleteUntagged }}
           resources:
             {{- toYaml .Values.registry.resources | nindent 12 }}

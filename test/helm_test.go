@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	v1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -422,6 +423,31 @@ func TestHelmTemplate(t *testing.T) {
 					assert.Equal(obj.ObjectMeta.Annotations["custom"], "def")
 					assert.Equal(obj.ObjectMeta.Labels["baz"], "qux")
 					assert.Equal(obj.ObjectMeta.Labels["app.kubernetes.io/name"], "kube-image-keeper")
+				}),
+			},
+		},
+		{
+			name: "GC cronjob script ensures cleanup on failure in stateless mode",
+			values: map[string]string{
+				"minio.enabled":                       "true",
+				"registry.garbageCollection.schedule": "0 0 * * 0",
+			},
+			assertions: map[string](func(t *testing.T, output string)){
+				"garbage-collection-cron-job.yaml": makeAssertion(func(t *testing.T, obj *batchv1.CronJob) {
+					assert := assert.New(t)
+					containers := obj.Spec.JobTemplate.Spec.Template.Spec.Containers
+					require.Len(t, containers, 1)
+					require.Len(t, containers[0].Command, 3)
+					script := containers[0].Command[2]
+
+					// Bug 1: Must use trap to guarantee readonly flag is unset on failure/timeout
+					assert.Contains(script, "trap", "script must use trap for cleanup")
+
+					// Bug 2: Must NOT use fragile awk|uniq pod-status loop
+					assert.NotContains(script, "uniq", "script must not use fragile awk|uniq loop")
+
+					// Rollout should have an explicit timeout to prevent infinite hangs
+					assert.Contains(script, "--timeout=", "rollout status must have an explicit timeout")
 				}),
 			},
 		},
